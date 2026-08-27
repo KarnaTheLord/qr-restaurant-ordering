@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Admin Login</title>
+    <link rel="stylesheet" href="/admin/css/admin.css">
+</head>
+
+<body class="admin-login-page">
+
+    <main class="login-container">
+
+        <div class="login-card">
+
+            <div class="admin-logo">🍽️</div>
+
+            <span class="login-label">RESTAURANT ADMIN</span>
+
+            <h1>Welcome back</h1>
+
+            <p>Manage your menu and orders.</p>
+
+            <form id="loginForm">
+
+                <div class="admin-field">
+                    <label for="username">Username</label>
+                    <input
+                        id="username"
+                        type="text"
+                        required
+                        autocomplete="username"
+                        placeholder="Enter username"
+                    >
+                </div>
+
+                <div class="admin-field">
+                    <label for="password">Password</label>
+                    <input
+                        id="password"
+                        type="password"
+                        required
+                        autocomplete="current-password"
+                        placeholder="Enter password"
+                    >
+                </div>
+
+                <button class="admin-primary" type="submit" id="loginButton">
+                    Login →
+                </button>
+
+            </form>
+
+            <p class="error-message" id="errorMessage"></p>
+
+            <div class="login-links">
+                <a href="/admin/forgot-password.html">Forgot password?</a>
+                <span>•</span>
+                <a href="/admin/setup.html" id="setupLink">Create admin account</a>
+            </div>
+
+        </div>
+
+    </main>
+
+    <script src="/admin/js/login.js"></script>
+
+</body>
+
+</html>
