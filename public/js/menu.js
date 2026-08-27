@@ -715,10 +715,10 @@ function showCategory(categoryId) {
     menuItems.innerHTML = "";
 
     const category =
-        state.menu.find(
-            item =>
-                item.id === categoryId
-        );
+    state.menu.find(
+        category =>
+            Number(category.id) === Number(categoryId)
+    );
 
 
     if (!category) {
