@@ -13,8 +13,8 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcrypt");
 const { Server } = require("socket.io");
+const { pool } = require("./database-postgres");
 
-const db = require("./database");
 
 const app = express();
 const server = http.createServer(app);
@@ -349,40 +349,59 @@ function hashResetToken(token) {
    ADMIN STATUS
 ===================================================== */
 
+/* =====================================================
+   ADMIN STATUS
+===================================================== */
+
 app.get(
     "/api/admin/status",
-    (req, res) => {
-        const admins = db
-            .prepare(`
+    async (req, res) => {
+
+        try {
+
+            const result = await pool.query(`
                 SELECT
                     id,
                     recovery_email
                 FROM admins
                 ORDER BY id ASC
-            `)
-            .all();
+            `);
 
-        /*
-         * A fresh installation needs setup.
-         * Existing projects created before recovery-email support may
-         * already contain the original single admin account without a
-         * recovery email. Treat that exact legacy state as setup-required
-         * so the owner can replace the old default credentials safely
-         * through the setup screen without losing restaurant data.
-         */
-        const legacyAdminNeedsSetup =
-            admins.length === 1 &&
-            !admins[0].recovery_email;
+            const admins = result.rows;
 
-        res.json({
-            success: true,
-            setupRequired:
-                admins.length === 0 ||
-                legacyAdminNeedsSetup
-        });
+            /*
+             * A fresh installation needs setup.
+             * Existing projects created before recovery-email support may
+             * already contain the original single admin account without
+             * a recovery email.
+             */
+
+            const legacyAdminNeedsSetup =
+                admins.length === 1 &&
+                !admins[0].recovery_email;
+
+            res.json({
+                success: true,
+                setupRequired:
+                    admins.length === 0 ||
+                    legacyAdminNeedsSetup
+            });
+
+        } catch (error) {
+
+            console.error(
+                "ADMIN STATUS ERROR:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                message: "Unable to check admin status."
+            });
+
+        }
     }
 );
-
 
 /* =====================================================
    ADMIN LOGOUT
@@ -419,31 +438,29 @@ app.get("/api/health", (req, res) => {
    SETTINGS
 ===================================================== */
 
-app.get("/api/settings", (req, res) => {
+app.get("/api/settings", async (req, res) => {
     try {
-        const settings = db
-            .prepare(`
-                SELECT
-                    restaurant_name,
-                    description,
-                    phone,
-                    email,
-                    address,
-                    opening_hours,
-                    logo,
-                    tax_rate
-                FROM business_settings
-                WHERE id = 1
-            `)
-            .get();
+        const result = await pool.query(`
+            SELECT
+                restaurant_name,
+                description,
+                phone,
+                email,
+                address,
+                opening_hours,
+                logo,
+                tax_rate
+            FROM business_settings
+            WHERE id = 1
+        `);
 
         res.json({
             success: true,
-            settings
+            settings: result.rows[0] || null
         });
 
     } catch (error) {
-        console.error(error);
+        console.error("LOAD SETTINGS ERROR:", error);
 
         res.status(500).json({
             success: false,
@@ -451,7 +468,6 @@ app.get("/api/settings", (req, res) => {
         });
     }
 });
-
 
 /* =====================================================
    ADMIN RESTAURANT LOGO UPLOAD
@@ -519,6 +535,7 @@ app.post(
 );
 
 
+
 /* =====================================================
    ADMIN SETTINGS
 ===================================================== */
@@ -526,7 +543,7 @@ app.post(
 app.put(
     "/api/admin/settings",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
@@ -543,61 +560,35 @@ app.put(
 
 
             const restaurantName =
-                String(
-                    restaurant_name || ""
-                ).trim();
-
+                String(restaurant_name || "").trim();
 
             const descriptionValue =
-                String(
-                    description || ""
-                ).trim();
-
+                String(description || "").trim();
 
             const phoneValue =
-                String(
-                    phone || ""
-                ).trim();
-
+                String(phone || "").trim();
 
             const emailValue =
-                String(
-                    email || ""
-                ).trim();
-
+                String(email || "").trim();
 
             const addressValue =
-                String(
-                    address || ""
-                ).trim();
-
+                String(address || "").trim();
 
             const openingHoursValue =
-                String(
-                    opening_hours || ""
-                ).trim();
-
+                String(opening_hours || "").trim();
 
             const logoValue =
-                String(
-                    logo || ""
-                ).trim();
-
+                String(logo || "").trim();
 
             const taxRate =
-                Number(
-                    tax_rate
-                );
+                Number(tax_rate);
 
 
             if (!restaurantName) {
-
                 return res.status(400).json({
                     success: false,
-                    message:
-                        "Restaurant name is required."
+                    message: "Restaurant name is required."
                 });
-
             }
 
 
@@ -606,31 +597,29 @@ app.put(
                 taxRate < 0 ||
                 taxRate > 100
             ) {
-
                 return res.status(400).json({
                     success: false,
-                    message:
-                        "Tax rate must be between 0 and 100."
+                    message: "Tax rate must be between 0 and 100."
                 });
-
             }
 
 
-            db.prepare(`
+            await pool.query(`
                 UPDATE business_settings
 
                 SET
-                    restaurant_name = ?,
-                    description = ?,
-                    phone = ?,
-                    email = ?,
-                    address = ?,
-                    opening_hours = ?,
-                    tax_rate = ?,
-                    logo = ?
+                    restaurant_name = $1,
+                    description = $2,
+                    phone = $3,
+                    email = $4,
+                    address = $5,
+                    opening_hours = $6,
+                    tax_rate = $7,
+                    logo = $8,
+                    updated_at = CURRENT_TIMESTAMP
 
                 WHERE id = 1
-            `).run(
+            `, [
                 restaurantName,
                 descriptionValue,
                 phoneValue,
@@ -639,18 +628,15 @@ app.put(
                 openingHoursValue,
                 taxRate,
                 logoValue
-            );
+            ]);
 
 
-            io.emit(
-                "restaurant-settings-updated"
-            );
+            io.emit("restaurant-settings-updated");
 
 
             res.json({
                 success: true,
-                message:
-                    "Restaurant profile updated successfully."
+                message: "Restaurant profile updated successfully."
             });
 
 
@@ -661,11 +647,9 @@ app.put(
                 error
             );
 
-
             res.status(500).json({
                 success: false,
-                message:
-                    "Unable to update restaurant profile."
+                message: "Unable to update restaurant profile."
             });
 
         }
@@ -676,43 +660,47 @@ app.put(
 /* =====================================================
    MENU
 ===================================================== */
+/* =====================================================
+   MENU
+===================================================== */
 
-app.get("/api/menu", (req, res) => {
+app.get("/api/menu", async (req, res) => {
     try {
-        const categories = db
-            .prepare(`
-                SELECT
-                    id,
-                    name,
-                    category_type,
-                    display_order
-                FROM categories
-                WHERE active = 1
-                ORDER BY display_order ASC, id ASC
-            `)
-            .all();
 
-        const items = db
-            .prepare(`
-                SELECT
-                    id,
-                    category_id,
-                    name,
-                    description,
-                    price,
-                    image,
-                    veg,
-                    available
-                FROM menu_items
-                WHERE available = 1
-                ORDER BY id ASC
-            `)
-            .all();
+        const categoriesResult = await pool.query(`
+            SELECT
+                id,
+                name,
+                category_type,
+                display_order
+            FROM categories
+            WHERE active = 1
+            ORDER BY display_order ASC, id ASC
+        `);
+
+        const itemsResult = await pool.query(`
+            SELECT
+                id,
+                category_id,
+                name,
+                description,
+                price,
+                image,
+                veg,
+                available
+            FROM menu_items
+            WHERE available = 1
+            ORDER BY id ASC
+        `);
+
+        const categories = categoriesResult.rows;
+        const items = itemsResult.rows;
 
         const menu = categories.map(category => ({
             ...category,
             items: items.filter(
-                item => item.category_id === category.id
+                item =>
+                    Number(item.category_id) === Number(category.id)
             )
         }));
 
@@ -722,7 +710,11 @@ app.get("/api/menu", (req, res) => {
         });
 
     } catch (error) {
-        console.error(error);
+
+        console.error(
+            "LOAD CUSTOMER MENU ERROR:",
+            error
+        );
 
         res.status(500).json({
             success: false,
@@ -731,31 +723,28 @@ app.get("/api/menu", (req, res) => {
     }
 });
 
-
 /* =====================================================
    TABLES
 ===================================================== */
 
-app.get("/api/tables", (req, res) => {
+app.get("/api/tables", async (req, res) => {
     try {
-        const tables = db
-            .prepare(`
-                SELECT
-                    id,
-                    table_number
-                FROM restaurant_tables
-                WHERE active = 1
-                ORDER BY id ASC
-            `)
-            .all();
+        const result = await pool.query(`
+            SELECT
+                id,
+                table_number
+            FROM restaurant_tables
+            WHERE active = 1
+            ORDER BY id ASC
+        `);
 
         res.json({
             success: true,
-            tables
+            tables: result.rows
         });
 
     } catch (error) {
-        console.error(error);
+        console.error("TABLES ERROR:", error);
 
         res.status(500).json({
             success: false,
@@ -809,17 +798,17 @@ app.post(
                 });
             }
 
-            const admin = db
-                .prepare(`
-                    SELECT
-                        id,
-                        username,
-                        password,
-                        recovery_email
-                    FROM admins
-                    WHERE username = ?
-                `)
-                .get(username);
+            const adminResult = await pool.query(`
+                SELECT
+                    id,
+                    username,
+                    password,
+                    recovery_email
+                FROM admins
+                WHERE username = $1
+            `, [username]);
+
+            const admin = adminResult.rows[0];
 
             if (!admin) {
                 return res.status(401).json({
@@ -879,24 +868,16 @@ app.post(
 
         try {
 
-            const existingAdmins = db
-                .prepare(`
-                    SELECT
-                        id,
-                        recovery_email
-                    FROM admins
-                    ORDER BY id ASC
-                `)
-                .all();
+            const existingResult = await pool.query(`
+                SELECT
+                    id,
+                    recovery_email
+                FROM admins
+                ORDER BY id ASC
+            `);
 
-            /*
-             * Allow setup in two cases only:
-             * 1. No admin exists (fresh installation).
-             * 2. This is the original legacy database containing exactly
-             *    one admin account with no recovery email. In that case
-             *    setup replaces the old credentials while preserving the
-             *    rest of the restaurant database.
-             */
+            const existingAdmins = existingResult.rows;
+
             const legacyAdmin =
                 existingAdmins.length === 1 &&
                 !existingAdmins[0].recovery_email
@@ -970,35 +951,38 @@ app.post(
                 );
 
             if (legacyAdmin) {
-                db.prepare(`
+
+                await pool.query(`
                     UPDATE admins
                     SET
-                        username = ?,
-                        password = ?,
-                        recovery_email = ?,
+                        username = $1,
+                        password = $2,
+                        recovery_email = $3,
                         reset_token_hash = NULL,
                         reset_token_expires_at = NULL
-                    WHERE id = ?
-                `).run(
+                    WHERE id = $4
+                `, [
                     username,
                     hashedPassword,
                     recoveryEmail,
                     legacyAdmin.id
-                );
+                ]);
+
             } else {
-                db.prepare(`
+
+                await pool.query(`
                     INSERT INTO admins
                     (
                         username,
                         password,
                         recovery_email
                     )
-                    VALUES (?, ?, ?)
-                `).run(
+                    VALUES ($1, $2, $3)
+                `, [
                     username,
                     hashedPassword,
                     recoveryEmail
-                );
+                ]);
             }
 
             res.status(201).json({
@@ -1014,10 +998,7 @@ app.post(
                 error
             );
 
-            if (
-                String(error.message)
-                    .includes("UNIQUE")
-            ) {
+            if (error.code === "23505") {
                 return res.status(400).json({
                     success: false,
                     message:
@@ -1042,29 +1023,48 @@ app.post(
 app.get(
     "/api/admin/account",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
-        const admin = db
-            .prepare(`
+        try {
+
+            const result = await pool.query(`
                 SELECT
                     username,
                     recovery_email
                 FROM admins
-                WHERE id = ?
-            `)
-            .get(req.admin.adminId);
+                WHERE id = $1
+            `, [
+                req.admin.adminId
+            ]);
 
-        if (!admin) {
-            return res.status(404).json({
+            const admin = result.rows[0];
+
+            if (!admin) {
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Admin account not found."
+                });
+            }
+
+            res.json({
+                success: true,
+                account: admin
+            });
+
+        } catch (error) {
+
+            console.error(
+                "GET ADMIN ACCOUNT ERROR:",
+                error
+            );
+
+            res.status(500).json({
                 success: false,
-                message: "Admin account not found."
+                message:
+                    "Unable to load admin account."
             });
         }
-
-        res.json({
-            success: true,
-            account: admin
-        });
     }
 );
 
@@ -1125,16 +1125,18 @@ app.put(
                 });
             }
 
-            const admin = db
-                .prepare(`
-                    SELECT
-                        id,
-                        username,
-                        password
-                    FROM admins
-                    WHERE id = ?
-                `)
-                .get(req.admin.adminId);
+            const adminResult = await pool.query(`
+                SELECT
+                    id,
+                    username,
+                    password
+                FROM admins
+                WHERE id = $1
+            `, [
+                req.admin.adminId
+            ]);
+
+            const admin = adminResult.rows[0];
 
             if (!admin) {
                 return res.status(404).json({
@@ -1180,19 +1182,18 @@ app.put(
                 });
             }
 
-            const duplicate = db
-                .prepare(`
+            const duplicateResult =
+                await pool.query(`
                     SELECT id
                     FROM admins
-                    WHERE username = ?
-                      AND id != ?
-                `)
-                .get(
+                    WHERE username = $1
+                      AND id != $2
+                `, [
                     username,
                     req.admin.adminId
-                );
+                ]);
 
-            if (duplicate) {
+            if (duplicateResult.rows.length > 0) {
                 return res.status(400).json({
                     success: false,
                     message:
@@ -1208,21 +1209,21 @@ app.put(
                     )
                     : admin.password;
 
-            db.prepare(`
+            await pool.query(`
                 UPDATE admins
                 SET
-                    username = ?,
-                    password = ?,
-                    recovery_email = ?,
+                    username = $1,
+                    password = $2,
+                    recovery_email = $3,
                     reset_token_hash = NULL,
                     reset_token_expires_at = NULL
-                WHERE id = ?
-            `).run(
+                WHERE id = $4
+            `, [
                 username,
                 passwordHash,
                 recoveryEmail,
                 req.admin.adminId
-            );
+            ]);
 
             /* Invalidate all other sessions for this admin. */
             for (const [sessionToken, session] of adminSessions) {
@@ -1337,18 +1338,19 @@ app.post(
                 Date.now() +
                 15 * 60 * 1000;
 
-            db.prepare(`
+            await pool.query(
+                `
                 UPDATE admins
                 SET
-                    reset_token_hash = ?,
-                    reset_token_expires_at = datetime(?, 'unixepoch')
-                WHERE id = ?
-            `).run(
-                tokenHash,
-                Math.floor(
-                    expiresAt / 1000
-                ),
-                admin.id
+                    reset_token_hash = $1,
+                    reset_token_expires_at = to_timestamp($2)
+                WHERE id = $3
+                `,
+                [
+                    tokenHash,
+                    Math.floor(expiresAt / 1000),
+                    admin.id
+                ]
             );
 
             const resetUrl =
@@ -1360,21 +1362,22 @@ app.post(
                     resetUrl
                 );
             } catch (mailError) {
-                db.prepare(`
+                await pool.query(
+                    `
                     UPDATE admins
                     SET
                         reset_token_hash = NULL,
                         reset_token_expires_at = NULL
-                    WHERE id = ?
-                `).run(admin.id);
-
-                throw mailError;
-            }
-
+                    WHERE id = $1
+                    `,
+                    [admin.id]
+                );
             res.json({
                 success: true,
                 message: genericMessage
             });
+            throw mailError;
+}
 
         } catch (error) {
 
@@ -1483,16 +1486,19 @@ app.post(
                     12
                 );
 
-            db.prepare(`
+            await pool.query(
+                `
                 UPDATE admins
                 SET
-                    password = ?,
+                    password = $1,
                     reset_token_hash = NULL,
                     reset_token_expires_at = NULL
-                WHERE id = ?
-            `).run(
-                passwordHash,
-                admin.id
+                WHERE id = $2
+                `,
+                [
+                    passwordHash,
+                    admin.id
+                ]
             );
 
             /* Invalidate all currently active sessions. */
@@ -1546,14 +1552,14 @@ app.post(
 /* =====================================================
    ADMIN CATEGORIES
 ===================================================== */
-
 app.get(
     "/api/admin/categories",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
-        const categories = db
-            .prepare(`
+        try {
+
+            const result = await pool.query(`
                 SELECT
                     id,
                     name,
@@ -1562,26 +1568,40 @@ app.get(
                     active
                 FROM categories
                 ORDER BY display_order ASC, id ASC
-            `)
-            .all();
+            `);
 
-        res.json({
-            success: true,
-            categories
-        });
+            res.json({
+                success: true,
+                categories: result.rows
+            });
+
+        } catch (error) {
+
+            console.error(
+                "LOAD CATEGORIES ERROR:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                message:
+                    "Unable to load categories."
+            });
+        }
     }
 );
-
 
 app.post(
     "/api/admin/categories",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
             const name =
-                String(req.body.name || "").trim();
+                String(
+                    req.body.name || ""
+                ).trim();
 
             const categoryType =
                 String(
@@ -1593,48 +1613,58 @@ app.post(
                 !["restaurant", "cafe"]
                     .includes(categoryType)
             ) {
-
                 return res.status(400).json({
                     success: false,
                     message:
                         "Invalid category type."
                 });
-
             }
-
 
             if (!name) {
                 return res.status(400).json({
                     success: false,
-                    message: "Category name is required."
+                    message:
+                        "Category name is required."
                 });
             }
 
-            const highest =
-                db.prepare(`
+            const highestResult =
+                await pool.query(`
                     SELECT
                         COALESCE(
                             MAX(display_order),
                             0
                         ) AS value
                     FROM categories
-                `).get();
+                `);
+
+            const nextOrder =
+                Number(
+                    highestResult.rows[0].value
+                ) + 1;
 
             const result =
-                db.prepare(`
+                await pool.query(`
                     INSERT INTO categories
-                    (name, category_type, display_order)
-                    VALUES (?, ?, ?)
-                `).run(
+                    (
+                        name,
+                        category_type,
+                        display_order
+                    )
+                    VALUES ($1, $2, $3)
+                    RETURNING id
+                `, [
                     name,
                     categoryType,
-                    highest.value + 1
-                );
+                    nextOrder
+                ]);
+
+            io.emit("menu-updated");
 
             res.json({
                 success: true,
                 category: {
-                    id: result.lastInsertRowid,
+                    id: result.rows[0].id,
                     name,
                     category_type:
                         categoryType
@@ -1643,25 +1673,27 @@ app.post(
 
         } catch (error) {
 
-            if (
-                String(error.message)
-                    .includes("UNIQUE")
-            ) {
+            console.error(
+                "CREATE CATEGORY ERROR:",
+                error
+            );
+
+            if (error.code === "23505") {
                 return res.status(400).json({
                     success: false,
-                    message: "Category already exists."
+                    message:
+                        "Category already exists."
                 });
             }
 
-            console.error(error);
-
             res.status(500).json({
                 success: false,
-                message: "Unable to create category."
+                message:
+                    "Unable to create category."
             });
         }
     }
-);
+);  
 
 
 
@@ -1672,90 +1704,84 @@ app.post(
 app.delete(
     "/api/admin/categories/:id",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
             const id =
                 Number(req.params.id);
 
-
             if (
                 !Number.isInteger(id) ||
                 id <= 0
             ) {
-
                 return res.status(400).json({
                     success: false,
                     message:
                         "Invalid category ID."
                 });
-
             }
 
-
-            const category =
-                db.prepare(`
+            const categoryResult =
+                await pool.query(`
                     SELECT
                         id,
                         name
                     FROM categories
-                    WHERE id = ?
-                `).get(id);
+                    WHERE id = $1
+                `, [id]);
 
+            const category =
+                categoryResult.rows[0];
 
             if (!category) {
-
                 return res.status(404).json({
                     success: false,
                     message:
                         "Category not found."
                 });
-
             }
 
-
-            const orderReference =
-                db.prepare(`
-                    SELECT COUNT(*) AS count
+            const orderReferenceResult =
+                await pool.query(`
+                    SELECT
+                        COUNT(*)::int AS count
                     FROM order_items
                     WHERE menu_item_id IN (
                         SELECT id
                         FROM menu_items
-                        WHERE category_id = ?
+                        WHERE category_id = $1
                     )
-                `).get(id);
+                `, [id]);
 
-            if (orderReference.count > 0) {
+            const orderReferenceCount =
+                Number(
+                    orderReferenceResult.rows[0].count
+                );
+
+            if (orderReferenceCount > 0) {
                 return res.status(409).json({
                     success: false,
                     message:
-                        `"${category.name}" cannot be permanently deleted because its menu items are already part of ${orderReference.count} order item(s). Mark those menu items unavailable instead.`
+                        `"${category.name}" cannot be permanently deleted because its menu items are already part of ${orderReferenceCount} order item(s). Mark those menu items unavailable instead.`
                 });
             }
 
-            const result =
-                db.prepare(`
+            const deleteResult =
+                await pool.query(`
                     DELETE FROM categories
-                    WHERE id = ?
-                `).run(id);
+                    WHERE id = $1
+                `, [id]);
 
-
-            if (
-                result.changes === 0
-            ) {
-
+            if (deleteResult.rowCount === 0) {
                 return res.status(404).json({
                     success: false,
                     message:
                         "Category could not be deleted."
                 });
-
             }
 
-
             io.emit("menu-updated");
-
 
             res.json({
                 success: true,
@@ -1771,31 +1797,27 @@ app.delete(
                 error
             );
 
-
             res.status(500).json({
                 success: false,
                 message:
                     "Unable to delete category."
             });
-
         }
-
     }
-);
-
+);  
 
 
 /* =====================================================
    ADMIN MENU ITEMS
 ===================================================== */
-
 app.get(
     "/api/admin/menu",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
-        const items = db
-            .prepare(`
+        try {
+
+            const result = await pool.query(`
                 SELECT
                     menu_items.id,
                     menu_items.category_id,
@@ -1806,31 +1828,39 @@ app.get(
                     menu_items.veg,
                     menu_items.available,
                     categories.name AS category_name
-
                 FROM menu_items
-
                 JOIN categories
-                    ON categories.id =
-                       menu_items.category_id
-
+                    ON categories.id = menu_items.category_id
                 ORDER BY
                     categories.display_order ASC,
                     menu_items.id DESC
-            `)
-            .all();
+            `);
 
-        res.json({
-            success: true,
-            items
-        });
+            res.json({
+                success: true,
+                items: result.rows
+            });
+
+        } catch (error) {
+
+            console.error(
+                "LOAD ADMIN MENU ERROR:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                message:
+                    "Unable to load menu items."
+            });
+        }
     }
 );
-
 
 app.post(
     "/api/admin/menu",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
@@ -1850,7 +1880,13 @@ app.post(
             const numericPrice =
                 Number(price);
 
-            if (!category_id) {
+            const categoryId =
+                Number(category_id);
+
+            if (
+                !Number.isInteger(categoryId) ||
+                categoryId <= 0
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Select a category."
@@ -1875,7 +1911,7 @@ app.post(
             }
 
             const result =
-                db.prepare(`
+                await pool.query(`
                     INSERT INTO menu_items
                     (
                         category_id,
@@ -1886,36 +1922,40 @@ app.post(
                         veg,
                         available
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                `).run(
-                    Number(category_id),
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    RETURNING id
+                `, [
+                    categoryId,
                     cleanName,
                     String(description || "").trim(),
                     numericPrice,
                     String(image || "").trim(),
                     veg ? 1 : 0,
                     available === false ? 0 : 1
-                );
+                ]);
 
             io.emit("menu-updated");
 
             res.json({
                 success: true,
-                id: result.lastInsertRowid
+                id: result.rows[0].id
             });
 
         } catch (error) {
 
-            console.error(error);
+            console.error(
+                "ADD MENU ITEM ERROR:",
+                error
+            );
 
             res.status(500).json({
                 success: false,
-                message: "Unable to add menu item."
+                message:
+                    "Unable to add menu item."
             });
         }
     }
 );
-
 
 /* =====================================================
    UPDATE MENU ITEM
@@ -1924,7 +1964,7 @@ app.post(
 app.put(
     "/api/admin/menu/:id",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
@@ -1944,7 +1984,13 @@ app.put(
             const numericPrice =
                 Number(price);
 
-            if (!Number.isInteger(id)) {
+            const categoryId =
+                Number(category_id);
+
+            if (
+                !Number.isInteger(id) ||
+                id <= 0
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid item."
@@ -1952,40 +1998,50 @@ app.put(
             }
 
             if (
-                !name ||
+                !Number.isInteger(categoryId) ||
+                categoryId <= 0 ||
+                !String(name || "").trim() ||
                 !Number.isFinite(numericPrice) ||
                 numericPrice < 0
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: "Invalid menu information."
+                    message:
+                        "Invalid menu information."
                 });
             }
 
-            db.prepare(`
-                UPDATE menu_items
+            const result =
+                await pool.query(`
+                    UPDATE menu_items
+                    SET
+                        category_id = $1,
+                        name = $2,
+                        description = $3,
+                        price = $4,
+                        image = $5,
+                        veg = $6,
+                        available = $7,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = $8
+                `, [
+                    categoryId,
+                    String(name).trim(),
+                    String(description || "").trim(),
+                    numericPrice,
+                    String(image || "").trim(),
+                    veg ? 1 : 0,
+                    available ? 1 : 0,
+                    id
+                ]);
 
-                SET
-                    category_id = ?,
-                    name = ?,
-                    description = ?,
-                    price = ?,
-                    image = ?,
-                    veg = ?,
-                    available = ?,
-                    updated_at = CURRENT_TIMESTAMP
-
-                WHERE id = ?
-            `).run(
-                Number(category_id),
-                String(name).trim(),
-                String(description || "").trim(),
-                numericPrice,
-                String(image || "").trim(),
-                veg ? 1 : 0,
-                available ? 1 : 0,
-                id
-            );
+            if (result.rowCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Menu item not found."
+                });
+            }
 
             io.emit("menu-updated");
 
@@ -1995,11 +2051,15 @@ app.put(
 
         } catch (error) {
 
-            console.error(error);
+            console.error(
+                "UPDATE MENU ITEM ERROR:",
+                error
+            );
 
             res.status(500).json({
                 success: false,
-                message: "Unable to update menu item."
+                message:
+                    "Unable to update menu item."
             });
         }
     }
@@ -2013,129 +2073,86 @@ app.put(
 app.delete(
     "/api/admin/menu/:id",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
             const id =
-                Number(
-                    req.params.id
-                );
-
+                Number(req.params.id);
 
             if (
-                !Number.isInteger(id)
+                !Number.isInteger(id) ||
+                id <= 0
             ) {
-
-                return res
-                    .status(400)
-                    .json({
-                        success: false,
-                        message:
-                            "Invalid menu item."
-                    });
-
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Invalid menu item."
+                });
             }
 
-
-            /* -----------------------------------------
-               CHECK ITEM EXISTS
-            ----------------------------------------- */
-
-            const item =
-                db.prepare(`
+            const itemResult =
+                await pool.query(`
                     SELECT
                         id,
                         name
                     FROM menu_items
-                    WHERE id = ?
-                `).get(id);
+                    WHERE id = $1
+                `, [id]);
 
+            const item =
+                itemResult.rows[0];
 
             if (!item) {
-
-                return res
-                    .status(404)
-                    .json({
-                        success: false,
-                        message:
-                            "Menu item not found."
-                    });
-
+                return res.status(404).json({
+                    success: false,
+                    message:
+                        "Menu item not found."
+                });
             }
 
-
-            /* -----------------------------------------
-               CHECK ORDER HISTORY
-            ----------------------------------------- */
-
-            const orderReference =
-                db.prepare(`
+            const orderReferenceResult =
+                await pool.query(`
                     SELECT
-                        COUNT(*) AS count
+                        COUNT(*)::int AS count
                     FROM order_items
-                    WHERE menu_item_id = ?
-                `).get(id);
+                    WHERE menu_item_id = $1
+                `, [id]);
 
+            const orderReferenceCount =
+                Number(
+                    orderReferenceResult.rows[0].count
+                );
 
-            if (
-                orderReference.count > 0
-            ) {
-
-                return res
-                    .status(409)
-                    .json({
-                        success: false,
-
-                        message:
-                            `"${item.name}" cannot be permanently deleted because it is already part of ${orderReference.count} order item(s). Mark it unavailable instead.`
-                    });
-
+            if (orderReferenceCount > 0) {
+                return res.status(409).json({
+                    success: false,
+                    message:
+                        `"${item.name}" cannot be permanently deleted because it is already part of ${orderReferenceCount} order item(s). Mark it unavailable instead.`
+                });
             }
 
-
-            /* -----------------------------------------
-               DELETE ITEM
-            ----------------------------------------- */
-
-            const result =
-                db.prepare(`
+            const deleteResult =
+                await pool.query(`
                     DELETE FROM menu_items
-                    WHERE id = ?
-                `).run(id);
+                    WHERE id = $1
+                `, [id]);
 
-
-            if (
-                result.changes !== 1
-            ) {
-
-                return res
-                    .status(500)
-                    .json({
-                        success: false,
-                        message:
-                            "Menu item could not be deleted."
-                    });
-
+            if (deleteResult.rowCount !== 1) {
+                return res.status(500).json({
+                    success: false,
+                    message:
+                        "Menu item could not be deleted."
+                });
             }
 
-
-            /* -----------------------------------------
-               UPDATE CONNECTED CLIENTS
-            ----------------------------------------- */
-
-            io.emit(
-                "menu-updated"
-            );
-
+            io.emit("menu-updated");
 
             res.json({
                 success: true,
-
                 message:
                     `"${item.name}" deleted successfully.`
             });
-
 
         } catch (error) {
 
@@ -2144,22 +2161,14 @@ app.delete(
                 error
             );
 
-
-            res
-                .status(500)
-                .json({
-                    success: false,
-
-                    message:
-                        "Unable to delete menu item."
-                });
-
+            res.status(500).json({
+                success: false,
+                message:
+                    "Unable to delete menu item."
+            });
         }
-
     }
 );
-
-
 /* =====================================================
    ADMIN ORDERS
 ===================================================== */
@@ -2167,59 +2176,70 @@ app.delete(
 app.get(
     "/api/admin/orders",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
-            const orders =
-                db.prepare(`
-                    SELECT
-                        id,
-                        order_number,
-                        order_type,
-                        table_number,
-                        customer_name,
-                        customer_phone,
-                        pickup_time,
-                        subtotal,
-                        tax,
-                        total,
-                        status,
-                        notes,
-                        created_at
-                    FROM orders
-                    ORDER BY
-                        id DESC
-                    LIMIT 100
-                `).all();
+            const result = await pool.query(`
+                SELECT
+                    o.id,
+                    o.order_number,
+                    o.order_type,
+                    o.table_number,
+                    o.customer_name,
+                    o.customer_phone,
+                    o.pickup_time,
+                    o.subtotal,
+                    o.tax,
+                    o.total,
+                    o.status,
+                    o.notes,
+                    o.created_at,
 
+                    COALESCE(
+                        json_agg(
+                            json_build_object(
+                                'item_name', oi.item_name,
+                                'quantity', oi.quantity,
+                                'price', oi.price,
+                                'total', oi.total
+                            )
+                            ORDER BY oi.id ASC
+                        ) FILTER (
+                            WHERE oi.id IS NOT NULL
+                        ),
+                        '[]'
+                    ) AS items
 
-            const getItems =
-                db.prepare(`
-                    SELECT
-                        item_name,
-                        quantity,
-                        price,
-                        total
-                    FROM order_items
-                    WHERE order_id = ?
-                    ORDER BY id ASC
-                `);
+                FROM orders o
 
+                LEFT JOIN order_items oi
+                    ON oi.order_id = o.id
 
-            const result =
-                orders.map(order => ({
-                    ...order,
-                    items:
-                        getItems.all(order.id)
-                }));
+                GROUP BY o.id
 
+                ORDER BY o.id DESC
+
+                LIMIT 100
+            `);
+
+            const orders = result.rows.map(order => ({
+                ...order,
+                subtotal: Number(order.subtotal),
+                tax: Number(order.tax),
+                total: Number(order.total),
+                items: order.items.map(item => ({
+                    ...item,
+                    quantity: Number(item.quantity),
+                    price: Number(item.price),
+                    total: Number(item.total)
+                }))
+            }));
 
             res.json({
                 success: true,
-                orders: result
+                orders
             });
-
 
         } catch (error) {
 
@@ -2237,7 +2257,6 @@ app.get(
     }
 );
 
-
 /* =====================================================
    UPDATE ORDER STATUS
 ===================================================== */
@@ -2245,7 +2264,7 @@ app.get(
 app.put(
     "/api/admin/orders/:id/status",
     requireAdmin,
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
@@ -2294,22 +2313,26 @@ app.put(
 
 
             const result =
-                db.prepare(`
+                await pool.query(
+                    `
                     UPDATE orders
 
                     SET
-                        status = ?,
-                        updated_at =
-                            CURRENT_TIMESTAMP
+                        status = $1,
+                        updated_at = CURRENT_TIMESTAMP
 
-                    WHERE id = ?
-                `).run(
-                    status,
-                    orderId
+                    WHERE id = $2
+
+                    RETURNING id
+                    `,
+                    [
+                        status,
+                        orderId
+                    ]
                 );
 
 
-            if (result.changes === 0) {
+            if (result.rowCount === 0) {
 
                 return res.status(404).json({
                     success: false,
@@ -2350,7 +2373,6 @@ app.put(
     }
 );
 
-
 /* =====================================================
    SOCKET.IO
 ===================================================== */
@@ -2376,240 +2398,344 @@ io.on("connection", socket => {
    CREATE ORDER
 ===================================================== */
 
-app.post("/api/orders", (req, res) => {
-    try {
-        const {
-            orderType,
-            tableNumber,
-            customerName,
-            customerPhone,
-            pickupTime,
-            notes,
-            items
-        } = req.body;
+app.post(
+    "/api/orders",
+    async (req, res) => {
 
-        /* -----------------------------
-           BASIC VALIDATION
-        ----------------------------- */
+        let client;
 
-        if (
-            orderType !== "dine_in" &&
-            orderType !== "takeaway"
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid order type."
-            });
-        }
+        try {
 
-        if (!Array.isArray(items) || items.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Your cart is empty."
-            });
-        }
+            const {
+                orderType,
+                tableNumber,
+                customerName,
+                customerPhone,
+                pickupTime,
+                notes,
+                items
+            } = req.body;
 
 
-        /* -----------------------------
-           DINE-IN VALIDATION
-        ----------------------------- */
-
-        if (
-            orderType === "dine_in" &&
-            !String(tableNumber || "").trim()
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Table number is required."
-            });
-        }
-
-
-        /* -----------------------------
-           TAKEAWAY VALIDATION
-        ----------------------------- */
-
-        if (orderType === "takeaway") {
+            /* -----------------------------
+               BASIC VALIDATION
+            ----------------------------- */
 
             if (
-                !String(customerName || "").trim()
+                orderType !== "dine_in" &&
+                orderType !== "takeaway"
             ) {
+
                 return res.status(400).json({
                     success: false,
-                    message: "Customer name is required."
+                    message:
+                        "Invalid order type."
                 });
             }
 
+
             if (
-                !String(customerPhone || "").trim()
+                !Array.isArray(items) ||
+                items.length === 0
             ) {
+
                 return res.status(400).json({
                     success: false,
-                    message: "Mobile number is required."
+                    message:
+                        "Your cart is empty."
                 });
             }
-        }
 
 
-        /* -----------------------------
-           GET CURRENT MENU PRICES
-           FROM DATABASE
-        ----------------------------- */
+            /* -----------------------------
+               DINE-IN VALIDATION
+            ----------------------------- */
 
-        const getItem =
-            db.prepare(`
-                SELECT
-                    id,
-                    name,
+            if (
+                orderType === "dine_in" &&
+                !String(
+                    tableNumber || ""
+                ).trim()
+            ) {
+
+                return res.status(400).json({
+                    success: false,
+                    message:
+                        "Table number is required."
+                });
+            }
+
+
+            /* -----------------------------
+               TAKEAWAY VALIDATION
+            ----------------------------- */
+
+            if (
+                orderType === "takeaway"
+            ) {
+
+                if (
+                    !String(
+                        customerName || ""
+                    ).trim()
+                ) {
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Customer name is required."
+                    });
+                }
+
+
+                if (
+                    !String(
+                        customerPhone || ""
+                    ).trim()
+                ) {
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Mobile number is required."
+                    });
+                }
+            }
+
+
+            /* -----------------------------
+               POSTGRESQL TRANSACTION
+            ----------------------------- */
+
+            client =
+                await pool.connect();
+
+
+            await client.query(
+                "BEGIN"
+            );
+
+
+            /* -----------------------------
+               GET CURRENT MENU PRICES
+            ----------------------------- */
+
+            const orderItems = [];
+
+            let subtotal = 0;
+
+
+            for (
+                const cartItem of items
+            ) {
+
+                const menuResult =
+                    await client.query(
+                        `
+                        SELECT
+                            id,
+                            name,
+                            price,
+                            available
+                        FROM menu_items
+                        WHERE id = $1
+                        `,
+                        [
+                            Number(
+                                cartItem.id
+                            )
+                        ]
+                    );
+
+
+                const menuItem =
+                    menuResult.rows[0];
+
+
+                if (!menuItem) {
+
+                    await client.query(
+                        "ROLLBACK"
+                    );
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "One of the selected items no longer exists."
+                    });
+                }
+
+
+                if (!menuItem.available) {
+
+                    await client.query(
+                        "ROLLBACK"
+                    );
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            `${menuItem.name} is currently unavailable.`
+                    });
+                }
+
+
+                const quantity =
+                    Number(
+                        cartItem.quantity
+                    );
+
+
+                if (
+                    !Number.isInteger(
+                        quantity
+                    ) ||
+                    quantity < 1 ||
+                    quantity > 50
+                ) {
+
+                    await client.query(
+                        "ROLLBACK"
+                    );
+
+                    return res.status(400).json({
+                        success: false,
+                        message:
+                            "Invalid item quantity."
+                    });
+                }
+
+
+                const price =
+                    Number(
+                        menuItem.price
+                    );
+
+
+                const itemTotal =
+                    price * quantity;
+
+
+                subtotal += itemTotal;
+
+
+                orderItems.push({
+                    menuItemId:
+                        Number(
+                            menuItem.id
+                        ),
+
+                    name:
+                        menuItem.name,
+
+                    quantity,
+
                     price,
-                    available
-                FROM menu_items
-                WHERE id = ?
-            `);
+
+                    total:
+                        itemTotal
+                });
+            }
 
 
-        const orderItems = [];
+            /* -----------------------------
+               TAX
+            ----------------------------- */
 
-        let subtotal = 0;
-
-
-        for (const cartItem of items) {
-
-            const menuItem =
-                getItem.get(
-                    Number(cartItem.id)
+            const settingsResult =
+                await client.query(
+                    `
+                    SELECT tax_rate
+                    FROM business_settings
+                    WHERE id = 1
+                    `
                 );
 
 
-            if (!menuItem) {
-                return res.status(400).json({
-                    success: false,
-                    message:
-                        "One of the selected items no longer exists."
-                });
-            }
+            const settings =
+                settingsResult.rows[0];
 
 
-            if (!menuItem.available) {
-                return res.status(400).json({
-                    success: false,
-                    message:
-                        `${menuItem.name} is currently unavailable.`
-                });
-            }
+            const taxRate =
+                Number(
+                    settings?.tax_rate || 0
+                );
 
 
-            const quantity =
-                Number(cartItem.quantity);
+            const tax =
+                Number(
+                    (
+                        subtotal *
+                        taxRate /
+                        100
+                    ).toFixed(2)
+                );
 
 
-            if (
-                !Number.isInteger(quantity) ||
-                quantity < 1 ||
-                quantity > 50
-            ) {
-                return res.status(400).json({
-                    success: false,
-                    message:
-                        "Invalid item quantity."
-                });
-            }
+            const total =
+                Number(
+                    (
+                        subtotal +
+                        tax
+                    ).toFixed(2)
+                );
 
 
-            const itemTotal =
-                Number(menuItem.price) *
-                quantity;
+            /* -----------------------------
+               ORDER NUMBER
+            ----------------------------- */
+
+            const orderNumber =
+                `RB-${crypto
+                    .randomBytes(6)
+                    .toString("hex")
+                    .toUpperCase()}`;
 
 
-            subtotal += itemTotal;
+            /* -----------------------------
+               INSERT ORDER
+            ----------------------------- */
 
+            const orderResult =
+                await client.query(
+                    `
+                    INSERT INTO orders
+                    (
+                        order_number,
+                        order_type,
+                        table_number,
+                        customer_name,
+                        customer_phone,
+                        pickup_time,
+                        subtotal,
+                        tax,
+                        total,
+                        status,
+                        notes
+                    )
 
-            orderItems.push({
-                menuItemId: menuItem.id,
-                name: menuItem.name,
-                quantity,
-                price: Number(menuItem.price),
-                total: itemTotal
-            });
-        }
+                    VALUES
+                    (
+                        $1,
+                        $2,
+                        $3,
+                        $4,
+                        $5,
+                        $6,
+                        $7,
+                        $8,
+                        $9,
+                        'new',
+                        $10
+                    )
 
-
-        /* -----------------------------
-           TAX
-        ----------------------------- */
-
-        const settings =
-            db.prepare(`
-                SELECT tax_rate
-                FROM business_settings
-                WHERE id = 1
-            `).get();
-
-
-        const taxRate =
-            Number(
-                settings?.tax_rate || 0
-            );
-
-
-        const tax =
-            Number(
-                (
-                    subtotal *
-                    taxRate /
-                    100
-                ).toFixed(2)
-            );
-
-
-        const total =
-            Number(
-                (
-                    subtotal +
-                    tax
-                ).toFixed(2)
-            );
-
-
-        /* -----------------------------
-           ORDER NUMBER
-        ----------------------------- */
-
-        const orderNumber =
-            `RB-${crypto
-                .randomBytes(6)
-                .toString("hex")
-                .toUpperCase()}`;
-
-
-        /* -----------------------------
-           DATABASE TRANSACTION
-        ----------------------------- */
-
-        const createOrder =
-            db.transaction(() => {
-
-                const orderResult =
-                    db.prepare(`
-                        INSERT INTO orders
-                        (
-                            order_number,
-                            order_type,
-                            table_number,
-                            customer_name,
-                            customer_phone,
-                            pickup_time,
-                            subtotal,
-                            tax,
-                            total,
-                            status,
-                            notes
-                        )
-                        VALUES
-                        (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
-                    `).run(
+                    RETURNING id
+                    `,
+                    [
                         orderNumber,
+
                         orderType,
+
                         orderType === "dine_in"
                             ? String(
                                 tableNumber || ""
@@ -2631,135 +2757,198 @@ app.post("/api/orders", (req, res) => {
                             : null,
 
                         subtotal,
+
                         tax,
+
                         total,
 
                         String(
                             notes || ""
                         ).trim() || null
-                    );
+                    ]
+                );
 
 
-                const orderId =
-                    orderResult.lastInsertRowid;
+            const orderId =
+                orderResult.rows[0].id;
 
 
-                const insertItem =
-                    db.prepare(`
-                        INSERT INTO order_items
-                        (
-                            order_id,
-                            menu_item_id,
-                            item_name,
-                            quantity,
-                            price,
-                            total
-                        )
-                        VALUES
-                        (?, ?, ?, ?, ?, ?)
-                    `);
+            /* -----------------------------
+               INSERT ORDER ITEMS
+            ----------------------------- */
 
+            for (
+                const item of orderItems
+            ) {
 
-                for (const item of orderItems) {
+                await client.query(
+                    `
+                    INSERT INTO order_items
+                    (
+                        order_id,
+                        menu_item_id,
+                        item_name,
+                        quantity,
+                        price,
+                        total
+                    )
 
-                    insertItem.run(
+                    VALUES
+                    (
+                        $1,
+                        $2,
+                        $3,
+                        $4,
+                        $5,
+                        $6
+                    )
+                    `,
+                    [
                         orderId,
                         item.menuItemId,
                         item.name,
                         item.quantity,
                         item.price,
                         item.total
-                    );
+                    ]
+                );
+            }
+
+
+            /* -----------------------------
+               COMMIT
+            ----------------------------- */
+
+            await client.query(
+                "COMMIT"
+            );
+
+
+            /* -----------------------------
+               REAL-TIME ADMIN EVENT
+            ----------------------------- */
+
+            io.emit(
+                "new-order",
+                {
+                    orderId,
+                    orderNumber,
+                    orderType,
+
+                    tableNumber:
+                        orderType === "dine_in"
+                            ? tableNumber
+                            : null,
+
+                    customerName:
+                        customerName ||
+                        null,
+
+                    total,
+
+                    itemCount:
+                        orderItems.reduce(
+                            (
+                                sum,
+                                item
+                            ) =>
+                                sum +
+                                item.quantity,
+                            0
+                        )
                 }
+            );
 
 
-                return orderId;
+            /* -----------------------------
+               RESPONSE
+            ----------------------------- */
+
+            res.status(201).json({
+
+                success: true,
+
+                order: {
+
+                    id:
+                        orderId,
+
+                    orderNumber,
+
+                    orderType,
+
+                    tableNumber:
+                        orderType === "dine_in"
+                            ? tableNumber
+                            : null,
+
+                    customerName:
+                        customerName ||
+                        null,
+
+                    customerPhone:
+                        customerPhone ||
+                        null,
+
+                    pickupTime:
+                        pickupTime ||
+                        null,
+
+                    items:
+                        orderItems,
+
+                    subtotal,
+
+                    tax,
+
+                    taxRate,
+
+                    total,
+
+                    status:
+                        "new"
+                }
             });
 
 
-        const orderId =
-            createOrder();
+        } catch (error) {
 
+            if (client) {
 
-        /* -----------------------------
-           REAL-TIME ADMIN EVENT
-        ----------------------------- */
-
-        io.emit(
-            "new-order",
-            {
-                orderId,
-                orderNumber,
-                orderType,
-                tableNumber:
-                    orderType === "dine_in"
-                        ? tableNumber
-                        : null,
-                customerName:
-                    customerName || null,
-                total,
-                itemCount:
-                    orderItems.reduce(
-                        (sum, item) =>
-                            sum + item.quantity,
-                        0
-                    )
+                try {
+                    await client.query(
+                        "ROLLBACK"
+                    );
+                } catch (rollbackError) {
+                    console.error(
+                        "ROLLBACK ERROR:",
+                        rollbackError
+                    );
+                }
             }
-        );
 
 
-        /* -----------------------------
-           RESPONSE
-        ----------------------------- */
+            console.error(
+                "CREATE ORDER ERROR:",
+                error
+            );
 
-        res.status(201).json({
-            success: true,
 
-            order: {
-                id: orderId,
-                orderNumber,
-                orderType,
-                tableNumber:
-                    orderType === "dine_in"
-                        ? tableNumber
-                        : null,
+            res.status(500).json({
+                success: false,
+                message:
+                    "Unable to place your order."
+            });
 
-                customerName:
-                    customerName || null,
 
-                customerPhone:
-                    customerPhone || null,
+        } finally {
 
-                pickupTime:
-                    pickupTime || null,
-
-                items: orderItems,
-
-                subtotal,
-                tax,
-                taxRate,
-                total,
-
-                status: "new"
+            if (client) {
+                client.release();
             }
-        });
-
-
-    } catch (error) {
-
-        console.error(
-            "CREATE ORDER ERROR:",
-            error
-        );
-
-        res.status(500).json({
-            success: false,
-            message:
-                "Unable to place your order."
-        });
+        }
     }
-});
-
+);
 
 /* =====================================================
    GET ORDER
@@ -2767,12 +2956,13 @@ app.post("/api/orders", (req, res) => {
 
 app.get(
     "/api/orders/:orderNumber",
-    (req, res) => {
+    async (req, res) => {
 
         try {
 
-            const order =
-                db.prepare(`
+            const orderResult =
+                await pool.query(
+                    `
                     SELECT
                         id,
                         order_number,
@@ -2788,42 +2978,95 @@ app.get(
                         notes,
                         created_at,
                         updated_at
+
                     FROM orders
-                    WHERE order_number = ?
-                `).get(
-                    req.params.orderNumber
+
+                    WHERE order_number = $1
+                    `,
+                    [
+                        req.params.orderNumber
+                    ]
                 );
+
+
+            const order =
+                orderResult.rows[0];
 
 
             if (!order) {
 
                 return res.status(404).json({
                     success: false,
-                    message: "Order not found."
+                    message:
+                        "Order not found."
                 });
             }
 
 
-            const items =
-                db.prepare(`
+            const itemsResult =
+                await pool.query(
+                    `
                     SELECT
                         item_name,
                         quantity,
                         price,
                         total
+
                     FROM order_items
-                    WHERE order_id = ?
+
+                    WHERE order_id = $1
+
                     ORDER BY id ASC
-                `).all(
-                    order.id
+                    `,
+                    [
+                        order.id
+                    ]
+                );
+
+
+            const items =
+                itemsResult.rows.map(
+                    item => ({
+                        ...item,
+                        quantity:
+                            Number(
+                                item.quantity
+                            ),
+                        price:
+                            Number(
+                                item.price
+                            ),
+                        total:
+                            Number(
+                                item.total
+                            )
+                    })
                 );
 
 
             res.json({
+
                 success: true,
 
                 order: {
+
                     ...order,
+
+                    subtotal:
+                        Number(
+                            order.subtotal
+                        ),
+
+                    tax:
+                        Number(
+                            order.tax
+                        ),
+
+                    total:
+                        Number(
+                            order.total
+                        ),
+
                     items
                 }
             });
@@ -2831,7 +3074,10 @@ app.get(
 
         } catch (error) {
 
-            console.error(error);
+            console.error(
+                "GET ORDER ERROR:",
+                error
+            );
 
             res.status(500).json({
                 success: false,
@@ -2841,7 +3087,6 @@ app.get(
         }
     }
 );
-
 
 
 /* =====================================================
