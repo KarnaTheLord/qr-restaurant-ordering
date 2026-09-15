@@ -5,7 +5,7 @@ A full-stack restaurant ordering system that allows customers to scan a QR code,
 ## 🌐 Live Demo
 
 **Live Website:**
-https://qr-restaurant-ordering-owf7.onrender.com
+ https://qr-restaurant-ordering-owf7.onrender.com
 
 > The application is deployed using Render Web Services and PostgreSQL.
 
